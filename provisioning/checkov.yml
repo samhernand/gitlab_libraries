@@ -1,0 +1,16 @@
+stages:
+  - checkov
+
+checkov:
+  stage: checkov
+  image:
+    name: gcr.io/gsc-gitlab-ce/cicd/secaas/base/checkov-cli:latest
+  variables:
+    TF_PLAN_SCAN_ENABLED: 1
+    SKIP_CHECK: CKV_AZURE_34
+  script:
+    - entrypoint
+  dependencies:
+    - terraform_plan
+  rules:
+    - if: '$ACTION == "apply"'

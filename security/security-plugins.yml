@@ -1,0 +1,120 @@
+############## plugin de seguridad ###########
+include:
+  - project: 'tech-corp/seguridad-de-la-informacion/ci-templates/dependency-check'
+    file: '/template/.ci-template.yml'
+
+  - project: 'tech-corp/seguridad-de-la-informacion/ci-templates/trivy'
+    ref: main
+    file: 
+      - '/template/.ci-template.yml'
+    rules:
+      - if: $CI_COMMIT_BRANCH == "main"
+
+  - project: 'tech-corp/seguridad-de-la-informacion/ci-templates/detect-secrets-plugin'
+    ref: v-2.0-0.13.0
+    file: '/template/.ci-template.yml'
+
+  # - project: 'tech-corp/seguridad-de-la-informacion/ci-templates/falabella-sast'
+  #   file: '/template/.ci-template.yml'
+  #   rules:
+  #     - if: $CI_COMMIT_BRANCH == "main"
+
+  - component: $CI_SERVER_FQDN/corp-gitlab-components/corporate-security-pipeline/sast@v0.0.8
+    inputs:
+      gitlab-runner: ["gitlab-shared-runners-v17"]
+      category: critical
+      stage_trigger: security
+    rules:
+      - if: $CI_COMMIT_BRANCH == "main"
+ 
+
+  # - project: 'tech-corp/seguridad-de-la-informacion/ci-templates/falabella-sast'
+  #   file: '/template/.checkmarx-template.yml'
+  #   rules:
+  #     - if: $CI_COMMIT_BRANCH == "main"
+
+#   - project: 'tech-corp/seguridad-de-la-informacion/ci-templates/sonarqube-plugin'
+#     file: '/template/.ci-template.yml'
+
+# sonarqube-analysis:
+#   stage: test
+#   extends: .sonarqube-analysis
+  
+############## Security Jobs Definitions ###############
+
+# Job for Detect Secrets analysis
+detect-secrets-analysis:
+  extends: .detect-secrets
+  rules:
+      - if: $CI_COMMIT_BRANCH == "main"
+
+# Job for Dependency Check analysis 
+dependency-check-analysis:
+  extends: .dependency-cli
+  # needs:
+  #   - job: docker-build-new
+  rules:
+      - if: $CI_COMMIT_BRANCH == "main"
+
+# Additional job definitions for SAST and container scanning
+# .sast-secaas:
+#   variables:
+#     #SECAAS_REGISTRY_BASE_URL: gcr.io/gsc-gitlab-ce/cicd/secaas/base
+#     # CX_TEAM: CxServer/Enablers
+    
+#     # CHECKMARX_BASE_URL: https://falabella.cxsast.com
+#     # PARAMS: "--checkmarx.scan-queuing=true --checkmarx.report-timeout=600000 --checkmarx.scan-queuing-timeout=720 --cx-flow.zip-exclude=tests/*.*,build/*.*,dist/*.*,node_modules/*.*,\\.jar$,\\.git/.*,\\.tar.gz/,vendor/*.*,\\.png/,\\.jpg/,\\.jpeg/,\\.zip/,__pycache__/*.*,\\.pyc$,\\.pyd$,\\.mvn/*.*,\\.class/,pipelines/*.*,\\.groovy,\\_Pods.xcodeproj,\\.mp3/,\\.pdf/,\\.a/,\\.xib/"
+#     # CI_DEBUG_SERVICES : true
+#   rules:
+#       - if: $CI_COMMIT_BRANCH == "main"
+
+.container-scan-secaas:
+  # needs:
+  #   - job: docker-build-new
+  before_script:
+    #- cat /etc/*profile*
+    - sudo apt-get update && sudo apt-get install -y curl
+    - sudo curl -L https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -o /usr/local/bin/yq
+    - sudo chmod +x /usr/local/bin/yq
+    - yq --version
+    - ls -la
+    - echo ${AUTOMATION_REG_CRED}  | base64 -d > key_file.json
+    - export GOOGLE_APPLICATION_CREDENTIALS="./key_file.json"
+    - export REPO_NAME=$(basename "$CI_PROJECT_PATH")
+    # - export DOCK_IMG=$(echo "$REPO_NAME" | sed 's/-api-gw/_api-gw/')  
+    - |
+      if [ -z "$ENV_DOCK_IMG" ]; then
+        export DOCK_IMG=$(echo "$REPO_NAME" | sed 's/-api-gw/_api-gw/')  
+        echo "Valor DOCK_IMG: $(echo "$REPO_NAME" | sed 's/-api-gw/_api-gw/')"
+      else
+        export DOCK_IMG=$ENV_DOCK_IMG
+        echo "Valor DOCK_IMG: $ENV_DOCK_IMG"
+      fi
+    - |
+      if [ "$CI_COMMIT_BRANCH" == "main" ]; then
+        registry="${AUTOMATION_REG_PRD_PATH}"
+        prefix="prd"      
+      else
+        registry="${AUTOMATION_REG_PRD_PATH}"
+        prefix="dev"
+      fi
+      tag="${prefix}.${CI_COMMIT_SHORT_SHA}.${CI_PIPELINE_ID}"  
+    #- export CS_IMAGE=$(echo "${AUTOMATION_REG_PRD_PATH}/${DOCK_IMG}")
+    # - echo "$DOCK_IMG_ENV"
+    # - export DOCK_IMG=$DOCK_IMG_ENV
+    #- cat DOCK_IMG.txt
+    #- export DOCK_IMG=$(cat DOCK_IMG.txt)
+    #- export DOCK_IMG=$(sudo yq e '.image.name' deployment/helm/values.yaml)
+    - export CS_IMAGE=$(echo "${AUTOMATION_REG_PRD_PATH}/${DOCK_IMG}"):${tag}
+    - export CS_DOCKERFILE_PATH="docker/."
+    - echo $CS_IMAGE
+    - |
+      if [ "$CI_COMMIT_BRANCH" == "main" ]; then
+        tag="latest"       
+      elif [ "$CI_COMMIT_BRANCH" == "develop" ]; then
+        tag="develop"
+      fi 
+  variables:
+    GCP_CREDENTIALS: "${DOCK_PASS_PIPELINE}"
+  rules:
+      - if: $CI_COMMIT_BRANCH == "main"

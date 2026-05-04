@@ -1,0 +1,38 @@
+stages:
+  - terraform_plan
+
+terraform_plan:
+  stage: terraform_plan
+  image:
+    name: google/cloud-sdk:alpine
+  before_script:
+    - export VMHOSTNAME=$(cat host.txt)
+    - apk add --update zip unzip openssl
+    - apk add --update curl python3 git
+    - curl -LO https://releases.hashicorp.com/terraform/1.4.5/terraform_1.4.5_linux_amd64.zip
+    - unzip terraform_1.4.5_linux_amd64.zip
+    - mv terraform /usr/local/bin
+    - rm terraform_1.4.5_linux_amd64.zip
+    - echo $GOOGLE_SA_DEPLOYMENT_QA > service-account-key.json
+    - export GOOGLE_APPLICATION_CREDENTIALS=service-account-key.json
+    - gcloud auth activate-service-account --key-file=service-account-key.json
+    - echo ${VMHOSTNAME} > host.txt
+    - openssl rand -base64 32  > disk.txt
+  script:
+    - gsutil -m cp -r gs://${BUCKET_NAME}/terraform/${PROJECT}/vm/${VMHOSTNAME}/${VMHOSTNAME}_latest.zip .
+    - unzip ${VMHOSTNAME}_latest.zip
+    - cd terraform_files
+    - ls -l
+    - terraform init -reconfigure
+    - terraform plan -var="disk_encrypt=$(cat disk.txt)" -out=out.plan
+    - terraform show -json out.plan > ../tfplan.json
+    - ls 
+  artifacts:
+    paths:
+      - host.txt
+      - tfplan.json
+      - disk.txt
+  dependencies:
+    - terraform_load
+  rules:
+    - if: '$ACTION == "apply"'

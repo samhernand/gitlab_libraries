@@ -1,0 +1,62 @@
+############### CI BLOCK ############
+docker-build-msg-image:
+  # Use the official docker image.
+  stage: buildbaselayer
+  image: docker
+  services:
+    - name: docker:stable-dind
+
+  tags:
+    - goliat-runner
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_DRIVER: overlay2
+    DOCKER_TLS_CERTDIR: ""
+    PIP_GIT_FLAG: "false"
+
+  before_script:
+    - apk add --no-cache yq
+    - apk add --no-cache docker-cli
+    - export DOCKER_HOST="tcp://docker:2375"
+    - export DOCKER_TLS_CERTDIR=""
+    - export DOCKER_API_VERSION=1.40
+    - export REPO_NAME=$(basename "$CI_PROJECT_PATH")
+    - export DOCK_IMG=$(echo "$REPO_NAME" | sed 's/-api-gw/_api-gw/')  
+    - export DOCK_BASE_IMG="${DOCK_IMG}-os_ol8"
+    - export DOCK_IMG=$(yq e '.image.name' deployment/helm/values.yaml)
+    - export APP_NAME=$(yq e '.metadata.name' deployment/app_argocd.yaml)
+
+    - docker login -u ${DOCK_REG_USER_GCP} --password-stdin ${DOCK_REG_GCP} < ${DOCK_REG_PWD_GCP}
+    - echo ${SECAAS_REGISTRY_PASSWORD_ARCPULL} | docker login -u ${SECAAS_REGISTRY_USER_ARCPULL} --password-stdin registrysecaas.azurecr.io
+    - |
+      echo "BASE Name: $DOCK_BASE_IMG"
+      echo "DOCK Image: $DOCK_IMG" 
+      echo "App Name: $APP_NAME"
+  # Default branch leaves tag empty (= latest tag)
+  # All other branches are tagged with the escaped branch name (commit ref slug)
+  script:
+  - echo "Building a new base layer"
+  - echo "----------"
+  - | 
+      BUILD_ARGS=""
+      for line in $(printenv); do
+        env_var=$(echo "$line" | cut -d= -f1)
+        env_value=$(echo "$line" | cut -d= -f2-)
+        BUILD_ARGS="$BUILD_ARGS --build-arg $env_var=$env_value "
+      done
+  - |
+    if [[ -f ./docker/MSG.dockerfile ]]; then
+      DOCK_BASE_IMG_PATH="docker/MSG.dockerfile"
+      DOCK_MSG_IMG=${DOCK_BASE_IMG}-msg
+    else
+      echo "no msg image"
+    fi
+  - echo ${DOCK_BASE_IMG_PATH}
+  - echo ${DOCK_MSG_IMG}
+
+  - docker build -t ${DOCK_REG_GCP}/${DOCK_REG_GRP}/${DOCK_MSG_IMG}:latest -f ${DOCK_BASE_IMG_PATH} . ${BUILD_ARGS}
+  - docker push ${DOCK_REG_GCP}/${DOCK_REG_GRP}/${DOCK_MSG_IMG}:latest
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "develop"
+      exists:
+        - docker/MSG.dockerfile

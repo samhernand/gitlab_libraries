@@ -1,0 +1,84 @@
+# ##### EARLY CD BLOCK ######
+push_deploy_configmap:
+  stage: push_deploy_configmap
+  image: alpine/git
+  tags:
+    - goliat-runner
+  before_script:
+    - mkdir .tmp
+    - apk add --no-cache yq
+    - apk add --no-cache docker-cli
+    - export DOCKER_HOST="tcp://docker:2375"
+    - export DOCKER_TLS_CERTDIR=""
+    - export DOCKER_API_VERSION=1.40
+    - export REPO_NAME=$(basename "$CI_PROJECT_PATH")
+    - export DOCK_IMG=$(echo "$REPO_NAME" | sed 's/-api-gw/_api-gw/')  
+    - export DOCK_BASE_IMG="${DOCK_IMG}-os_ol8"
+    - export DOCK_IMG=$(yq e '.image.name' deployment/helm/values.yaml)
+    - export APP_NAME=$(yq e '.metadata.name' deployment/app_argocd.yaml)
+
+    - |
+      echo "BASE Name: $DOCK_BASE_IMG"
+      echo "DOCK Image: $DOCK_IMG" 
+      echo "App Name: $APP_NAME"
+  script:
+    - echo "---------------------- title"
+    - echo ${CI_COMMIT_TITLE}
+    - echo "---------------------- message"
+    - echo ${CI_COMMIT_MESSAGE}
+    - |
+      if [ "$CI_COMMIT_BRANCH" == "main" ]; then
+        repo="gke-deploy"
+        echo "Running on default branch 'main': repo = ${repo}"
+        values="values"        
+      elif [ "$CI_COMMIT_BRANCH" == "develop" ]; then
+        repo="gke-deploy-qa"
+        echo "Running on branch '$CI_COMMIT_BRANCH': repo = ${repo}"
+        if [ "$APP_NAME" == "adtools-api-gw" ]; then
+          echo "update de adtools dev"
+          values="values-qa-dev"   
+        else
+          values="values-qa"
+        fi
+      fi 
+
+    - cd .tmp
+    - git config --global user.email ${CI_API_EMAIL}
+    - echo "https://${CI_API_USER}:${CI_API_TOKEN}@gitlab.falabella.tech" > ~/.git-credentials
+    - git config --global credentials.helper store
+
+    - git clone https://oauth2:${CI_API_TOKEN}@gitlab.falabella.tech/tech-corp/it-core-infrastructure-services/solutions-factory/goliat-framework/${repo}.git
+    
+    - rm -rf ${repo}/* ${repo}/.gitlab-ci.yml ${repo}/.key.json
+    - cd ${repo}
+    - git fetch origin
+    - |
+      if git ls-remote --heads origin "${APP_NAME}" | grep -q "${APP_NAME}"; then
+        echo "Branch ${APP_NAME} exists on remote, resetting local branch to origin/${APP_NAME}"
+        git checkout -B "${APP_NAME}" "origin/${APP_NAME}"
+      else
+        echo "Branch ${APP_NAME} does not exist, creating orphan branch"
+        git checkout --orphan "${APP_NAME}"
+      fi
+
+    - |
+      if [ -d "../../api/templates" ]; then
+        echo "update templates"
+        cp -pr ../../api/templates/* ./helm/config/
+      fi
+    - 'sed -i "s/commit:.*/commit: $CI_COMMIT_SHORT_SHA/" helm/${values}.yaml'
+    - git add ./helm/config/
+    - git commit -m "update ${APP_NAME} templates for configmaps"
+    - git push --force origin "${APP_NAME}"
+  allow_failure: true
+  after_script:
+    - cd ../..
+    - rm -rf .tmp
+  rules:
+  - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "develop"'
+    changes:
+      paths:
+          - api/templates/**
+    when: on_success
+  - when: never
+

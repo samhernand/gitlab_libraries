@@ -1,0 +1,23 @@
+stages:
+  - terraform_render
+  
+terraform_render:
+  stage: terraform_render
+  tags:
+    - f1s01991-runner01-shell
+  image:
+    name: google/cloud-sdk:latest
+  before_script:
+    - echo "$FILE_CONTENT" | base64 -d > vm_template.json
+  script:
+    - export VMHOSTNAME=$(jq -r '.Attributes.name' vm_template.json) 
+    - curl -X 'POST' -H "${HEADER}" -d @vm_template.json 'https://goliat.falabella.cl/api/tfrt/v1/render_tf_vm' > response.json
+    - for key in $(cat response.json | jq -r 'keys[]'); do echo $key; jq --arg key "$key" '.[$key]' response.json | jq --indent 4 '.' > $key; done
+    - rm response.json
+    - echo ${VMHOSTNAME} > host.txt
+  artifacts:
+    paths:
+      - "*tf**.json"
+      - host.txt
+  rules:
+    - if: '$ACTION == "apply" || $ACTION == "destroy"'

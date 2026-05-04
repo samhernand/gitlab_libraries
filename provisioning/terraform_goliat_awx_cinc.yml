@@ -1,0 +1,15 @@
+goliat_awx_cinc:
+  stage: goliat_awx_cinc
+  tags:
+    - f1s01991-runner01-shell
+  before_script:
+    - export VM_IP=$(cat output.json | jq -r '.vm_ip.value')
+  script:
+    - | 
+      PAYLOAD=$(echo '{}' | jq --arg vm_ip "$VM_IP" '.inv = [{"ansible_host": $vm_ip, "name": "host1"}] | .job_id = 17 | .stay = true')
+    - curl -X 'POST' -H "${HEADER}" -d "$PAYLOAD" 'https://goliat.falabella.cl/api/awx/v1/launchjob'
+  dependencies:
+    - terraform_plan
+    - terraform_apply
+  rules:
+    - if: '$ACTION == "apply"'

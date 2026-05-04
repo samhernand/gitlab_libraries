@@ -1,0 +1,29 @@
+stages:
+  - terraform_load
+
+terraform_load:
+  stage: terraform_load
+  image:
+    name: google/cloud-sdk:alpine
+  before_script:
+    - apk add --update zip unzip jq
+    - apk add --no-cache curl ca-certificates
+    - echo $GOOGLE_SA_DEPLOYMENT_QA > service-account-key.json
+    - export GOOGLE_APPLICATION_CREDENTIALS=service-account-key.json
+    - gcloud auth activate-service-account --key-file=service-account-key.json
+    - mkdir terraform_files
+    - cp -pr  *tf**.json terraform_files
+  script:
+    - export VMHOSTNAME=$(cat host.txt)
+    - zip -r ${VMHOSTNAME}.zip terraform_files
+    - if gsutil ls gs://${BUCKET_NAME}/${BUCKET_STATE}/${VMHOSTNAME}/default.tfstate; then gsutil cp gs://${BUCKET_NAME}/${BUCKET_STATE}/${VMHOSTNAME}/default.tfstate .; export SERIAL=$(jq -r ".serial" default.tfstate) ; fi
+    - if gsutil ls gs://${BUCKET_NAME}/terraform/${PROJECT}/vm/${VMHOSTNAME}/${VMHOSTNAME}_latest.zip; then gsutil mv gs://${BUCKET_NAME}/terraform/${PROJECT}/vm/${VMHOSTNAME}/${VMHOSTNAME}_latest.zip gs://${BUCKET_NAME}/terraform/${PROJECT}/vm/${VMHOSTNAME}/${VMHOSTNAME}_${SERIAL}.zip; fi
+    - gsutil cp ${VMHOSTNAME}.zip gs://${BUCKET_NAME}/terraform/${PROJECT}/vm/${VMHOSTNAME}/${VMHOSTNAME}_latest.zip
+    - echo ${VMHOSTNAME} > host.txt
+  dependencies:
+    - terraform_render
+  artifacts:
+    paths:
+      - host.txt  
+  rules:
+    - if: '$ACTION == "apply"|| $ACTION == "destroy"'

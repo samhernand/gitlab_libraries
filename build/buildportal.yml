@@ -1,0 +1,40 @@
+build_portal:
+  # Use the official docker image.
+  image: docker:stable
+  stage: build_portal
+  services:
+    - docker:stable-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_DRIVER: overlay2
+    DOCKER_TLS_CERTDIR: ""
+
+  before_script:
+    - apk add --no-cache docker-cli
+    - export DOCKER_HOST="tcp://docker:2375"
+    - export DOCKER_TLS_CERTDIR=""
+    - export DOCKER_API_VERSION=1.40
+    - docker login -u ${DOCK_REG_USER_GCP} --password-stdin ${DOCK_REG_GCP} < ${DOCK_REG_PWD_GCP}
+    - echo ${SECAAS_REGISTRY_PASSWORD_ARCPULL} | docker login -u ${SECAAS_REGISTRY_USER_ARCPULL} --password-stdin registrysecaas.azurecr.io
+
+# Default branch leaves tag empty (= latest tag)
+  # All other branches are tagged with the escaped branch name (commit ref slug)
+  script:
+    - |
+      if [ "$CI_COMMIT_BRANCH" == "main" ]; then
+        tag="latest"
+        echo "Running on default branch 'main': tag = 'latest'"        
+      elif [ "$CI_COMMIT_BRANCH" == "develop" ]; then
+        tag="develop"
+        echo "Running on branch '$CI_COMMIT_BRANCH': tag = ${tag}"
+      fi   
+      
+    - >
+      docker build -t ${DOCK_REG_GCP}/${DOCK_REG_GRP}/${DOCK_IMG}:${tag} 
+      -f ./docker/HTML.dockerfile . --no-cache
+
+    - docker push ${DOCK_REG_GCP}/${DOCK_REG_GRP}/${DOCK_IMG}:${tag}
+    # Run this job in a branch where a Dockerfile exists
+  only:
+    - main
+    - develop

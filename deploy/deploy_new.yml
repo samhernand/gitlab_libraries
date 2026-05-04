@@ -1,0 +1,180 @@
+# ##### CD BLOCK ######
+push_deploy:
+  stage: push_deploy
+  image: docker
+  services:
+    - name: docker:stable-dind
+  tags:
+    - goliat-runner
+  before_script:
+    - mkdir .tmp
+    - apk add --no-cache yq curl python3 py3-crcmod openssl jq
+    - apk add --no-cache docker-cli
+    - export DOCKER_HOST="tcp://docker:2375"
+    - export DOCKER_TLS_CERTDIR=""
+    - export DOCKER_API_VERSION=1.40
+    - export REPO_NAME=$(basename "$CI_PROJECT_PATH")
+    - export DOCK_IMG=$(echo "$REPO_NAME" | sed 's/-api-gw/_api-gw/')  
+    - export DOCK_BASE_IMG="${DOCK_IMG}-os_ol8"
+    - export DOCK_IMG=$(yq e '.image.name' deployment/helm/values.yaml)
+    - export APP_NAME=$(yq e '.metadata.name' deployment/app_argocd.yaml)
+    - |
+      echo "BASE Name: $DOCK_BASE_IMG"
+      echo "DOCK Image: $DOCK_IMG" 
+      echo "App Name: $APP_NAME"
+    - curl -O https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-x86_64.tar.gz
+    - tar -xf google-cloud-cli-linux-x86_64.tar.gz
+    - ./google-cloud-sdk/install.sh --quiet
+    # Authenticate GCP
+    - echo "${AUTOMATION_REG_CRED}" | base64 -d > key_file.json
+    - ./google-cloud-sdk/bin/gcloud auth activate-service-account --key-file key_file.json
+    - pwd
+
+  script:
+    - echo "---------------------- title"
+    - echo ${CI_COMMIT_TITLE}
+    - echo "---------------------- message"
+    - echo ${CI_COMMIT_MESSAGE}
+    - |
+      if [ "$CI_COMMIT_BRANCH" == "main" ]; then
+        repo="gke-deploy"
+        prefix="prd"
+        registry="${AUTOMATION_REG_PRD_PATH}"
+        values="values"        
+      elif [ "$CI_COMMIT_BRANCH" == "develop" ]; then
+        repo="gke-deploy-qa"
+        prefix="dev"
+        registry="${AUTOMATION_REG_PRD_PATH}"
+        values="values-qa"
+      fi
+      tag="${prefix}.${CI_COMMIT_SHORT_SHA}.${CI_PIPELINE_ID}"
+      echo "Running on branch '${CI_COMMIT_BRANCH}': repo = ${repo} ; tag = ${tag}"
+
+    - cd .tmp
+    - git config --global user.email ${CI_API_EMAIL}
+    - echo "https://${CI_API_USER}:${CI_API_TOKEN}@gitlab.falabella.tech" > ~/.git-credentials
+    - git config --global credentials.helper store
+    
+    - git clone https://oauth2:${CI_API_TOKEN}@gitlab.falabella.tech/tech-corp/it-core-infrastructure-services/solutions-factory/goliat-framework/${repo}.git
+    - cd ${repo}
+    - git fetch origin
+    - |
+      if git ls-remote --heads origin "${APP_NAME}" | grep -q "${APP_NAME}"; then
+        echo "Branch ${APP_NAME} exists on remote, resetting local branch to origin/${APP_NAME}"
+        git checkout -B "${APP_NAME}" "origin/${APP_NAME}"
+      else
+        echo "Branch ${APP_NAME} does not exist, creating orphan branch"
+        git checkout --orphan "${APP_NAME}"
+      fi
+
+    - find . -mindepth 1 -maxdepth 1 ! -name .git  ! -name helm  -exec rm -rf {} +
+    - cp -rp ../../deployment/* .
+
+    - |
+      if [ ! -d "./helm/config" ]; then
+        mkdir -p ./helm/config
+      fi
+    - |
+      if [ -d "../../api/templates" ] && [ -z "$( ls -A '../../api/templates' )" ]; then
+        echo "update templates"
+        cp -pr ../../api/templates/* ./helm/config/
+      fi
+    #- 'sed -i "s/commit:.*/commit: ${CI_COMMIT_SHORT_SHA}_$(shuf -i 100-999 -n 1)/" helm/${values}.ya
+    # Set image tag
+    - sed -i -E '/tag:/s/(latest|develop)/'${tag}'/g' helm/${values}.yaml
+    - cat helm/${values}.yaml
+
+    # Force migration to GAR
+    ## set image registry
+    #- yq -i '.image.repository = "'${registry}'/"' helm/${values}.yaml
+    ## set registry credentials
+    #- yq -i '.imagePullSecrets.[0].name = "registry-automation-new"' helm/${values}.yaml
+    #
+
+    # MSG IMAGE
+    # - DOCK_MSG_IMG=${DOCK_BASE_IMG}-msg
+    # - echo $DOCK_MSG_IMG
+    # - echo ${registry}/${DOCK_MSG_IMG} 
+    # - |
+    #   if [[ -f "../../docker/MSG.dockerfile" ]]; then
+        
+    #     base_msg_tag=$( ../../google-cloud-sdk/bin/gcloud artifacts docker images list --include-tags ${registry}/${DOCK_MSG_IMG} \
+    #         --sort-by=~create_time --filter="tags ~ ^${prefix}" --limit=1 \
+    #         --format=json 2>/dev/null | yq '.0.tags.0' \
+    #         )
+    #     echo $base_msg_tag
+    #     echo $values
+    #     ls -ltr
+    #     export base_msg_tag
+    #     yq --inplace '.streams.image.tag = strenv(base_msg_tag)' helm/${values}.yaml
+    #     helm/${values}.yaml
+    #   else
+    #     echo "no msg image"
+    #   fi
+    
+    # AdTools dev
+    - |
+      if [ "$CI_COMMIT_BRANCH" == "develop" ] && [ "$APP_NAME" == "adtools-api-gw" ] && [ -e helm/values-qa-dev.yaml ] ; then
+        echo "update de adtools dev"
+        sed -i -E '/tag:/s/(latest|develop)/'${tag}'/g' helm/values-qa-dev.yaml
+      fi 
+    - git add .
+    - git commit -m "update ${APP_NAME} images" || echo "Nothing to commit"
+    - git push --force origin "${APP_NAME}"
+
+  after_script:
+  - ls -la
+  - cp app_info.json info_app.json
+
+  - |
+    if [ "$CI_COMMIT_BRANCH" == "main" ]; then
+      jq -n \
+        --arg commit_branch "$CI_COMMIT_BRANCH" \
+        --arg commit_title "$CI_COMMIT_TITLE" \
+        --arg commit_message "$CI_COMMIT_MESSAGE" \
+        --arg commit_short_sha "$CI_COMMIT_SHORT_SHA" \
+        --arg commit_url "$CI_PROJECT_URL/-/commit/$CI_COMMIT_SHA" \
+        --arg pipeline_id "$CI_PIPELINE_ID" \
+        --arg project_name "$CI_PROJECT_NAME" \
+        --arg project_path "$CI_PROJECT_PATH" \
+        --arg namespace "$CI_PROJECT_NAMESPACE" \
+        --arg repo_path "$CI_PROJECT_PATH" \
+        --arg url "$CI_PROJECT_URL" \
+        --arg author "$GITLAB_USER_NAME" \
+        --arg timestamp "$CI_COMMIT_TIMESTAMP" \
+        --arg project_id "$CI_PROJECT_ID" \
+        --slurpfile info_app info_app.json \
+        '{
+          commit_branch: $commit_branch,
+          commit_title: $commit_title,
+          commit_message: $commit_message,
+          commit_short_sha: $commit_short_sha,
+          commit_url: $commit_url,
+          pipeline_id: $pipeline_id,
+          project_name: $project_name,
+          project_path: $project_path,
+          namespace: $namespace,
+          repo_path: $repo_path,
+          url: $url,
+          author: $author,
+          timestamp: $timestamp,
+          project_id: $project_id,
+          info_app: $info_app[0]
+        }' > payload.json
+
+      cat payload.json
+
+      curl -X POST https://goliat.falabella.cl/api/itsm/v1/notify_deploy -k \
+        -H "Content-Type: application/json" \
+        -H "${HEADER_AUTH}" \
+        -H "${HEADER}" \
+        -d @payload.json
+
+    elif [ "$CI_COMMIT_BRANCH" == "develop" ]; then
+      echo "DeVeLoP"
+    fi
+  - cd ../..
+  - rm -rf .tmp
+  only: 
+    - main
+    - develop

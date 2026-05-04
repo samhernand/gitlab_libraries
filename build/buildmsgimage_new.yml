@@ -1,0 +1,98 @@
+############### CI BLOCK ############
+docker-build-msg-image-new:
+  # Use the official docker image.
+  stage: buildbaselayer
+  image: docker
+  services:
+    - name: docker:stable-dind
+
+  tags:
+    - goliat-runner
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_DRIVER: overlay2
+    DOCKER_TLS_CERTDIR: ""
+    PIP_GIT_FLAG: "false"
+
+  before_script:
+    - apk add --no-cache yq curl python3 py3-crcmod openssl jq
+    - apk add --no-cache docker-cli
+    - export DOCKER_HOST="tcp://docker:2375"
+    - export DOCKER_TLS_CERTDIR=""
+    - export DOCKER_API_VERSION=1.40
+    - export REPO_NAME=$(basename "$CI_PROJECT_PATH")
+    - export DOCK_IMG=$(echo "$REPO_NAME" | sed 's/-api-gw/_api-gw/')  
+    - export DOCK_BASE_IMG="${DOCK_IMG}-os_ol8"
+    - export DOCKER_MSG_BASE="goliat-msg-gw"
+    - export DOCK_IMG=$(yq e '.image.name' deployment/helm/values.yaml)
+    - export APP_NAME=$(yq e '.metadata.name' deployment/app_argocd.yaml)
+    - curl -O https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-x86_64.tar.gz
+    - tar -xf google-cloud-cli-linux-x86_64.tar.gz
+    - ./google-cloud-sdk/install.sh --quiet
+    - ls  -ltr ./google-cloud-sdk/bin
+    # Authenticate GCP
+    - echo "${AUTOMATION_REG_CRED}" | base64 -d > key_file.json
+    - ./google-cloud-sdk/bin/gcloud auth activate-service-account --key-file key_file.json
+    # Access to GRC
+    #- docker login -u ${DOCK_REG_USER_GCP} --password-stdin ${DOCK_REG_GCP} < ${DOCK_REG_PWD_GCP} || true
+    # Access to SECAAS AZURE
+    - echo ${SECAAS_REGISTRY_PASSWORD_ARCPULL} | docker login -u ${SECAAS_REGISTRY_USER_ARCPULL} --password-stdin registrysecaas.azurecr.io
+    # Access to Automation GAR 
+    - echo ${AUTOMATION_REG_CRED}  | base64 -d | docker login -u _json_key --password-stdin us-docker.pkg.dev 
+    - |
+      echo "BASE Name: $DOCK_BASE_IMG"
+      echo "DOCK Image: $DOCK_IMG" 
+      echo "App Name: $APP_NAME"
+  # Default branch leaves tag empty (= latest tag)
+  # All other branches are tagged with the escaped branch name (commit ref slug)
+  script:
+  - echo "Building a new base layer"
+  - echo "----------"
+  - | 
+      BUILD_ARGS=""
+      for line in $(printenv); do
+        env_var=$(echo "$line" | cut -d= -f1)
+        env_value=$(echo "$line" | cut -d= -f2-)
+        BUILD_ARGS="$BUILD_ARGS --build-arg $env_var=$env_value "
+      done
+  - |
+    if [ "$CI_COMMIT_BRANCH" == "main" ]; then
+      registry="${AUTOMATION_REG_PRD_PATH}"
+      prefix="prd"      
+    else
+      registry="${AUTOMATION_REG_PRD_PATH}"
+      prefix="dev"
+    fi
+    tag="${prefix}.${CI_COMMIT_SHORT_SHA}.${CI_PIPELINE_ID}"  
+    echo "Running on branch ${CI_COMMIT_BRANCH} using tag '${tag}'"
+  - |
+    if [[ -f "requirements_qa.txt" && "$CI_COMMIT_BRANCH" == "develop" ]]; then
+      cat requirements_qa.txt > requirements.txt
+    fi
+  - |
+    base_tag=$( ./google-cloud-sdk/bin/gcloud artifacts docker images list --include-tags ${registry}/${DOCKER_MSG_BASE} \
+        --sort-by=~create_time --filter="tags ~ ^${prefix}" --limit=1 \
+        --format=json 2>/dev/null | yq '.0.tags.0' \
+        )
+  
+  - MSG_IMG="${registry}/${DOCKER_MSG_BASE}:${base_tag}"
+  
+  - |
+    if [[ -f ./docker/MSG.dockerfile ]]; then
+      DOCK_BASE_IMG_PATH="docker/MSG.dockerfile"
+      sed -i "s|gcr.io/gsc-gitlab-ce/ftc-automation/registry/goliat-msg-gw:latest|${MSG_IMG}|g" "$DOCK_BASE_IMG_PATH"
+      DOCK_MSG_IMG=${DOCK_BASE_IMG}-msg
+    else
+      echo "no msg image"
+    fi
+  - echo ${DOCK_BASE_IMG_PATH}
+  - grep FROM docker/MSG.dockerfile
+  - echo ${DOCK_MSG_IMG}
+
+  - docker build -t ${registry}/${DOCK_MSG_IMG}:${tag} -f ${DOCK_BASE_IMG_PATH} . ${BUILD_ARGS}
+  - docker push ${registry}/${DOCK_MSG_IMG}:${tag}
+  allow_failure: true
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "develop"
+      exists:
+        - docker/MSG.dockerfile

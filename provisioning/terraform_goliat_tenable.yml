@@ -1,0 +1,29 @@
+stages:
+  - goliat_tenable
+  
+goliat_tenable:
+  stage: goliat_tenable
+  tags:
+    - f1s01991-runner01-shell
+  before_script:
+    - export VM_IP=$(cat output.json | jq -r '.vm_ip.value')
+  script:
+    - PAYLOAD=$(echo '{}' | jq --arg vm_ip "$VM_IP" '.hosts = $vm_ip | .policy = 1')
+    - RESPONSE=$(curl -X 'POST' -H "${HEADER}" -d "$PAYLOAD" 'https://goliat.falabella.cl/api/tenable/v1/launch_scan')
+    - JOB_ID=$(echo "$RESPONSE" | jq -r '.results.job_id' | tr -d '\n')
+    - JOB_STATUS=""
+    - |
+      while [ "$JOB_STATUS" != "Finished" ]; do
+        RESPONSE=$(curl -X 'GET' -H "${HEADER}" "https://goliat.falabella.cl/api/tenable/v1/get_status?job_id=${JOB_ID}")
+        JOB_STATUS=$(echo "$RESPONSE" | jq -r '.results.importStatus')
+        echo "Estado del JOB $JOB_STATUS"
+        sleep 45
+      done
+    - SCAN_DETAILS=$(echo "$RESPONSE" | jq -r '.results.scan_details')
+    - echo "${SCAN_DETAILS}"
+
+  dependencies:
+    - terraform_plan
+    - terraform_apply
+  rules:
+    - if: '$ACTION == "apply"'

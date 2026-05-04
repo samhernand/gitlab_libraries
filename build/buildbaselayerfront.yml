@@ -1,0 +1,90 @@
+############### CI BLOCK ############
+docker-build-base-layer-front:
+  # Use the official docker image.
+  stage: buildbaselayer
+  image: docker
+  services:
+    - name: docker:stable-dind
+
+  tags:
+    - goliat-runner
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_DRIVER: overlay2
+    DOCKER_TLS_CERTDIR: ""
+    PIP_GIT_FLAG: "false"
+
+  before_script:
+    - apk add --no-cache yq docker-cli
+    - export DOCKER_HOST="tcp://docker:2375"
+    - export DOCKER_TLS_CERTDIR=""
+    - export DOCKER_API_VERSION=1.40
+    - mkdir -p "$CI_PROJECT_DIR/.docker"
+    - export DOCKER_CONFIG="$CI_PROJECT_DIR/.docker"
+    - unset DOCKER_AUTH_CONFIG
+
+    - export REPO_NAME=$(basename "$CI_PROJECT_PATH")
+    - export DOCK_IMG=$(echo "$REPO_NAME" | sed 's/-api-gw/_api-gw/')
+    - export DOCK_BASE_IMG="${DOCK_IMG}-front_ol8"
+    - export DOCK_IMG=$(yq e '.image.name' deployment/helm/values.yaml)
+    - export APP_NAME=$(yq e '.metadata.name' deployment/app_argocd.yaml)
+
+    - echo "${SECAAS_REGISTRY_PASSWORD_ARCPULL}" | docker login -u "${SECAAS_REGISTRY_USER_ARCPULL}" --password-stdin registrysecaas.azurecr.io
+
+    - printf '%s' "${AUTOMATION_REG_CRED}" | base64 -d | docker login -u _json_key --password-stdin ${AUTOMATION_REG_PRD_PATH}
+
+    - |
+      echo "BASE Name: $DOCK_BASE_IMG"
+      echo "DOCK Image: $DOCK_IMG" 
+      echo "App Name: $APP_NAME"
+    
+  # Default branch leaves tag empty (= latest tag)
+  # All other branches are tagged with the escaped branch name (commit ref slug)
+  script:
+  - echo "Building a new base layer"
+  - echo "----------"
+  - |
+    for var in $(printenv); do
+      env_var=$(echo "$var" | cut -d= -f1)
+      if [[ "$env_var" == "PIP_GIT" ]]; then
+        echo "PIP_GIT found"
+        export PIP_GIT_FLAG="true"
+        break
+      fi
+    done
+  - |
+    if [[ -f ./docker/BASEIMAGEFRONT.dockerfile ]]; then
+      DOCK_BASE_IMG_PATH="docker/BASEIMAGEFRONT.dockerfile"
+    else
+      DOCK_BASE_IMG_PATH="./docker/OL8.dockerfile"
+    fi
+  - echo ${DOCK_BASE_IMG_PATH}
+  - |
+    if [ "$CI_COMMIT_BRANCH" == "main" ]; then
+      registry="${AUTOMATION_REG_PRD_PATH}"
+      prefix="prd"      
+    else
+      registry="${AUTOMATION_REG_PRD_PATH}"
+      prefix="dev"
+    fi
+    tag="${prefix}.${CI_COMMIT_SHORT_SHA}.${CI_PIPELINE_ID}"  
+    echo "Running on branch ${CI_COMMIT_BRANCH} using tag '${tag}'"
+  - |
+    if [[ "$PIP_GIT_FLAG" == "true" ]]; then
+      echo "Desplegando con PIP_GIT ";
+      docker build -t ${registry}/${DOCK_BASE_IMG}:${tag} -f ${DOCK_BASE_IMG_PATH} --build-arg PIP_GIT=$PIP_GIT .
+    else
+      echo "Desplegando sin PIP_GIT.";
+      docker build -t ${registry}/${DOCK_BASE_IMG}:${tag} -f ${DOCK_BASE_IMG_PATH} .
+    fi
+  #- docker build -t ${DOCK_REG_GCP}/${DOCK_REG_GRP}/${DOCK_BASE_IMG}:latest -f ${DOCK_BASE_IMG_PATH} --build-arg PIP_GIT=$PIP_GIT . --no-cache
+  - docker push ${registry}/${DOCK_BASE_IMG}:${tag}
+  rules:
+  - if: '($CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "develop") && $MANDATORY_COMMON_UPDATE == "True"'
+    changes:
+      - docker/BASEIMAGEFRONT.dockerfile
+      - portal/package.json
+      - package.json
+    exists:
+      - docker/BASEIMAGEFRONT.dockerfile
+  - when: never

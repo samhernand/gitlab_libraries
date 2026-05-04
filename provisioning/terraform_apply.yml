@@ -1,0 +1,33 @@
+stages:
+  - terraform_apply
+  
+terraform_apply:
+  stage: terraform_apply
+  image:
+    name: google/cloud-sdk:alpine
+  before_script:
+    - apk add --update zip unzip
+    - apk add --update curl python3 git
+    - curl -LO https://releases.hashicorp.com/terraform/1.4.5/terraform_1.4.5_linux_amd64.zip
+    - unzip terraform_1.4.5_linux_amd64.zip
+    - mv terraform /usr/local/bin
+    - rm terraform_1.4.5_linux_amd64.zip
+    - echo $GOOGLE_SA_DEPLOYMENT_QA > service-account-key.json
+    - export GOOGLE_APPLICATION_CREDENTIALS=service-account-key.json
+    - gcloud auth activate-service-account --key-file=service-account-key.json
+    - export VMHOSTNAME=$(cat host.txt)
+  script:
+    - gsutil -m cp -r gs://${BUCKET_NAME}/terraform/${PROJECT}/vm/${VMHOSTNAME}/${VMHOSTNAME}_latest.zip .
+    - unzip ${VMHOSTNAME}_latest.zip
+    - cd terraform_files
+    - terraform init -reconfigure
+    - terraform apply -var="disk_encrypt=$(cat disk.txt)" -auto-approve 
+    - terraform output -json > ../output.json
+  dependencies:
+    - terraform_load
+    - terraform_plan
+  artifacts:
+    paths:
+      - output.json
+  rules:
+    - if: '$ACTION == "apply"'

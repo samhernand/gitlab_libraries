@@ -1,0 +1,30 @@
+stages:
+  - test_templates
+  - push_deploy_configmap
+  - buildbaselayer
+  - build
+  - security
+  - test
+  - push_deploy
+ 
+############### TEMPLATES BLOCK #############
+
+variables:
+  CX_PROJECT: "FTC-on-demand"
+  CX_FLOW_ZIP_EXCLUDE: "./tests/."
+  
+include:
+  - project: 'tech-corp/it-core-infrastructure-services/solutions-factory/goliat-framework/goliatsharedlibraries'
+    file:
+      - 'build/buildbaselayerfront.yml'
+      - 'build/buildbaselayer_new.yml'
+      - 'build/buildbotimage_new.yml'
+      - 'build/buildcjimage_new.yml'
+      - 'build/buildimagefront.yml'
+      - 'build/buildimage_new.yml'
+      - 'build/buildmsgimage_new.yml'
+      - 'build/buildmcpimage_new.yml'
+      - 'deploy/configmap_update.yml'
+      - 'deploy/deploy_new.yml'
+      - 'security/security-plugins.yml'
+      - 'testing/json_testing.yml'

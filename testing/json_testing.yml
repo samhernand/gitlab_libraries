@@ -1,0 +1,35 @@
+############### CI BLOCK ############
+json_testing:
+  stage: test_templates
+  image: alpine/git
+  tags:
+    - goliat-runner
+
+  before_script:
+    - apk add --no-cache yq
+
+  script:
+    - |
+      error_files=$(find . -name '*.json' | while read -r file
+      do 
+        if ! yq $file >/dev/null 2>&1; 
+        then 
+          echo "  $file"
+        fi 
+      done)
+      if [[ $( echo "$error_files" | sed '/^$/d' | wc -l ) -gt 0 ]]
+      then 
+        printf "Test failed. Failed files:\n${error_files}\n"
+        exit 1
+      else 
+        printf "Test success.\n"
+      fi 
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: on_success
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "develop"'
+      changes:
+        paths:
+          - "**/*"
+      when: on_success
+    - when: never
